@@ -1,0 +1,179 @@
+{
+  "built_at": "2026-12-06T12:40:32+00:00",
+  "git_sha": "55cb0f3",
+  "data_version": "e76c7d292786",
+  "coverage": {
+    "niftyindices_ohlc": {
+      "rows": 7733,
+      "first": "1995-11-03",
+      "last": "2026-12-04"
+    },
+    "niftyindices_full_ohlc": {
+      "rows": 7732,
+      "first": "1995-11-03",
+      "last": "2026-12-04"
+    },
+    "niftyindices_close_only": {
+      "rows": 1,
+      "first": "1996-10-30",
+      "last": "1996-10-30"
+    },
+    "niftyindices_tri": {
+      "rows": 6824,
+      "first": "1999-06-30",
+      "last": "2026-12-04"
+    },
+    "yahoo_nifty50": {
+      "rows": 4714,
+      "first": "2007-09-17",
+      "last": "2026-12-04"
+    },
+    "yahoo_india_vix": {
+      "rows": 4595,
+      "first": "2008-03-03",
+      "last": "2026-12-04"
+    }
+  },
+  "reconciliation": {
+    "primary_rows": 7733,
+    "validation_rows": 4714,
+    "overlap_start": "2007-09-17",
+    "overlap_end": "2026-12-04",
+    "overlap_rows": 4714,
+    "status_counts": {
+      "OK": 4710,
+      "UNVALIDATED": 3019,
+      "BREAK_RESOLVED": 3,
+      "QUARANTINE": 1
+    },
+    "close_rel_diff": {
+      "mean": 2.1081719392487774e-08,
+      "p99": 4.6719420880242235e-08,
+      "max": 4.7678477750710725e-08,
+      "share_exact_2dp": 1.0
+    },
+    "missing_in_validation_within_overlap": 47,
+    "missing_in_primary": 0
+  },
+  "quality_issue_counts": [
+    {
+      "source": "niftyindices",
+      "rule": "stale_close",
+      "severity": "warn",
+      "n": 8
+    },
+    {
+      "source": "yahoo",
+      "rule": "stale_close",
+      "severity": "warn",
+      "n": 4
+    },
+    {
+      "source": "yahoo_vix",
+      "rule": "flat_bar",
+      "severity": "warn",
+      "n": 18
+    },
+    {
+      "source": "yahoo_vix",
+      "rule": "stale_close",
+      "severity": "warn",
+      "n": 39
+    }
+  ],
+  "blocking_issues": [],
+  "largest_daily_falls": [
+    {
+      "trade_date": "2020-03-23",
+      "close": 7610.25,
+      "simple_return": -0.1298
+    },
+    {
+      "trade_date": "2004-05-17",
+      "close": 1388.75,
+      "simple_return": -0.1224
+    },
+    {
+      "trade_date": "2008-10-24",
+      "close": 2584.0,
+      "simple_return": -0.122
+    },
+    {
+      "trade_date": "2008-01-21",
+      "close": 5208.8,
+      "simple_return": -0.087
+    },
+    {
+      "trade_date": "1997-03-31",
+      "close": 968.3,
+      "simple_return": -0.0846
+    }
+  ],
+  "crisis_drawdowns": {
+    "gfc_2008": {
+      "peak_date": "2008-01-08",
+      "peak_close": 6287.85,
+      "trough_date": "2008-10-27",
+      "trough_close": 2524.2,
+      "drawdown": -0.5986
+    },
+    "covid_2020": {
+      "peak_date": "2020-01-14",
+      "peak_close": 12362.3,
+      "trough_date": "2020-03-23",
+      "trough_close": 7610.25,
+      "drawdown": -0.3844
+    }
+  },
+  "top_breaks": [
+    {
+      "trade_date": "2021-02-24",
+      "field": "low",
+      "value_niftyindices": 14723.05,
+      "value_yahoo": 14504.5,
+      "rel_diff": 0.014844071031477803,
+      "severity": "quarantine"
+    },
+    {
+      "trade_date": "2012-05-31",
+      "field": "high",
+      "value_niftyindices": 4949.25,
+      "value_yahoo": 4924.25,
+      "rel_diff": 0.0050512703945042176,
+      "severity": "break"
+    },
+    {
+      "trade_date": "2012-05-31",
+      "field": "low",
+      "value_niftyindices": 4883.55,
+      "value_yahoo": 4894.4501953125,
+      "rel_diff": 0.0022320228752648824,
+      "severity": "break"
+    },
+    {
+      "trade_date": "2009-10-08",
+      "field": "low",
+      "value_niftyindices": 4971.75,
+      "value_yahoo": 4980.7001953125,
+      "rel_diff": 0.0018002102504148438,
+      "severity": "break"
+    },
+    {
+      "trade_date": "2009-10-08",
+      "field": "high",
+      "value_niftyindices": 5043.05,
+      "value_yahoo": 5035.10009765625,
+      "rel_diff": 0.001576407599319892,
+      "severity": "break"
+    },
+    {
+      "trade_date": "2015-03-30",
+      "field": "high",
+      "value_niftyindices": 8504.55,
+      "value_yahoo": 8492.2998046875,
+      "rel_diff": 0.0014404283956822258,
+      "severity": "break"
+    }
+  ],
+  "missing_in_primary_sample": []
+}

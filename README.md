@@ -12,6 +12,32 @@ Detects Nifty 50 market regimes (calm / normal / turbulent volatility, plus tren
 
 Diagrams are written in Mermaid and render directly on GitHub.
 
+## Dataset pipeline (P0)
+
+Builds a reconciled, versioned daily Nifty 50 dataset from the official source (niftyindices.com),
+cross-checked against Yahoo Finance.
+
+```bash
+uv sync                 # install (Python 3.12+, uv)
+uv run nifty data all   # download 1995 → today, validate, reconcile, build gold tables + report
+uv run nifty data build # rebuild gold + report from already-downloaded raw files
+uv run pytest           # tests
+```
+
+Outputs (local, not committed: `data/` is gitignored):
+
+| Path | Content |
+|---|---|
+| `data/lake/bronze/` | Raw responses exactly as received, each with a `.sha256` |
+| `data/lake/silver/` | Typed, validated tables per source |
+| `data/lake/gold/nifty50_daily.parquet` | **Canonical dataset**: official OHLC + TRI + log return + `recon_status` + `data_version` |
+| `data/lake/gold/india_vix_daily.parquet` | India VIX (Yahoo, interim) |
+| `data/lake/gold/recon_breaks.parquet`, `quality_issues.parquet` | Audit tables |
+| [`reports/data_quality/`](reports/data_quality/) | Data-quality report (committed) |
+
+Code lives in [`packages/core/nifty_core/`](packages/core/nifty_core/): `sources/` (adapters),
+`lake.py`, `schemas.py` (Pandera), `quality.py`, `reconcile.py`, `pipeline.py`, `cli.py`.
+
 ## Planned stack (summary)
 
 100% free / open source: Dagster · Parquet + DuckDB · PostgreSQL · Pandera · hmmlearn / statsmodels / arch / PyTorch · MLflow · FastAPI + Valkey · Next.js · Keycloak · Docker Compose + Caddy + Cloudflare Tunnel · Ansible · GitHub Actions + GHCR · Grafana / GlitchTip / Uptime Kuma / Evidently. Hosted on your own machine or an Oracle Cloud Always Free VM.
