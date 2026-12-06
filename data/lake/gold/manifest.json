@@ -1,0 +1,38 @@
+{
+  "built_at": "2026-12-06T12:40:32+00:00",
+  "git_sha": "55cb0f3",
+  "data_version": "e76c7d292786",
+  "coverage": {
+    "niftyindices_ohlc": {
+      "rows": 7733,
+      "first": "1995-11-03",
+      "last": "2026-12-04"
+    },
+    "niftyindices_full_ohlc": {
+      "rows": 7732,
+      "first": "1995-11-03",
+      "last": "2026-12-04"
+    },
+    "niftyindices_close_only": {
+      "rows": 1,
+      "first": "1996-10-30",
+      "last": "1996-10-30"
+    },
+    "niftyindices_tri": {
+      "rows": 6824,
+      "first": "1999-06-30",
+      "last": "2026-12-04"
+    },
+    "yahoo_nifty50": {
+      "rows": 4714,
+      "first": "2007-09-17",
+      "last": "2026-12-04"
+    },
+    "yahoo_india_vix": {
+      "rows": 4595,
+      "first": "2008-03-03",
+      "last": "2026-12-04"
+    }
+  },
+  "ingest_files": {}
+}
