@@ -1,4 +1,6 @@
-# Nifty 50 Market Regime Detection and Volatility Forecasting
+# Nifty50-Regime-and-Volatility-Predictor
+
+CDAC PGCP AI course group 4 project: **Nifty 50 Market Regime Detection and Volatility Forecasting**.
 
 Detects Nifty 50 market regimes (calm / normal / turbulent volatility, plus trend state), forecasts short-term volatility, and backtests Value at Risk, with a production-grade data and ML platform design.
 
@@ -9,6 +11,7 @@ Detects Nifty 50 market regimes (calm / normal / turbulent volatility, plus tren
 | [`reports/Nifty 50 regime volatility forecasting.md`](reports/Nifty%2050%20regime%20volatility%20forecasting.md) | Research report: methods, data sources, VaR backtesting, corrections to the original synopsis |
 | [`reports/Nifty 50 platform system design.md`](reports/Nifty%2050%20platform%20system%20design.md) | Full system design: architecture, tech stack, schemas, end-to-end flowcharts, deployment, roadmap |
 | [`research_notes/`](research_notes/) | Source research notes with citations |
+| [`data/`](data/) | **Dataset**: canonical Nifty 50 daily CSV (1995 → 2026), India VIX, full raw/silver/gold lake. See [`data/README.md`](data/README.md) |
 
 Diagrams are written in Mermaid and render directly on GitHub.
 
