@@ -14,7 +14,7 @@ Diagrams are written in Mermaid and render directly on GitHub.
 
 ## Planned stack (summary)
 
-Dagster · S3 + Parquet + DuckDB · PostgreSQL · Pandera · hmmlearn / statsmodels / arch / PyTorch · MLflow · FastAPI + Redis · Next.js · AWS (ECS Fargate, RDS, CloudFront, Cognito) · Terraform · GitHub Actions · Grafana / Sentry / Evidently
+100% free / open source: Dagster · Parquet + DuckDB · PostgreSQL · Pandera · hmmlearn / statsmodels / arch / PyTorch · MLflow · FastAPI + Valkey · Next.js · Keycloak · Docker Compose + Caddy + Cloudflare Tunnel · Ansible · GitHub Actions + GHCR · Grafana / GlitchTip / Uptime Kuma / Evidently. Hosted on your own machine or an Oracle Cloud Always Free VM.
 
 ## Disclaimer
 

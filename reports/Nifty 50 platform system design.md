@@ -12,14 +12,14 @@
 | Product scope (v1) | Daily end-of-day (EOD) system. Historical research and nightly monitoring run on the **same code path** | The research showed models need point-in-time correctness. One code path for both prevents mistakes such as look-ahead and preprocessing differences |
 | Primary data | Official NSE/niftyindices OHLC + India VIX. Yahoo is used **only for validation and a flagged provisional fallback**. Kaggle is used **for one-time backfill checks only** | Official source = ground truth. Yahoo and Kaggle have gaps, terms-of-use limits and stale coverage |
 | Orchestration | **Dagster** (software-defined assets, daily partitions, asset checks) | Data lineage, backfills and data-quality gates are built in. Airflow is heavier and task-centric |
-| Storage | **S3 data lake** (bronze/silver/gold Parquet) + **PostgreSQL** for serving + **DuckDB** for research | The data is tiny (~7k trading days since 1999), so no TimescaleDB or warehouse is needed. Postgres handles API reads |
+| Storage | **Parquet data lake on disk** (bronze/silver/gold, via `fsspec` so any S3-compatible store can be swapped in) + **PostgreSQL** for serving + **DuckDB** for research | The data is tiny (~7k trading days since 1999), so no TimescaleDB or warehouse is needed. Postgres handles API reads |
 | Models | HMM (filtered probabilities) + rule-based trend axis for regimes. EWMA / GARCH / GJR / EGARCH-t / HAR / LSTM for volatility. HS / param-t / FHS / regime-conditional for VaR, plus ES 97.5% | Matches the research recommendations |
 | Evaluation | Expanding-window walk-forward, QLIKE + MSE, Diebold-Mariano / MCS, Kupiec + Christoffersen + Basel traffic light | Statistically valid and free of look-ahead |
 | ML lifecycle | **MLflow** tracking + model registry, champion/challenger with automated promotion gates | Reproducible and auditable |
-| Serving | **Batch inference** (precomputed nightly) → Postgres → **FastAPI** (+ Redis cache) | Predictions change once a day. Online inference adds risk with no benefit |
+| Serving | **Batch inference** (precomputed nightly) → Postgres → **FastAPI** (+ Valkey cache) | Predictions change once a day. Online inference adds risk with no benefit |
 | Frontend | **Next.js (TypeScript)** + TradingView Lightweight Charts + Apache ECharts | Production web app. Streamlit is kept only for internal research |
-| Infra | Docker. AWS `ap-south-1` (Mumbai): ECS Fargate, RDS Postgres, S3, ElastiCache, Cognito, CloudFront. Terraform. GitHub Actions | Managed services, low operational load, Indian region |
-| Observability | OpenTelemetry → Grafana (Prometheus/Loki/Tempo), Sentry, Evidently for drift | Monitors pipeline, service **and** model health |
+| Infra | **100% free / open source.** Docker Compose on one host (your machine or an Oracle Cloud *Always Free* VM), Caddy (auto-HTTPS), Cloudflare free plan (DNS + tunnel), Keycloak auth, Ansible, GitHub Actions + GHCR | Costs ₹0. Every component is OSS, so no vendor lock-in; can move to any cloud later |
+| Observability | OpenTelemetry → Grafana (Prometheus/Loki/Tempo), GlitchTip (OSS, Sentry-compatible), Uptime Kuma, Evidently for drift | Monitors pipeline, service **and** model health |
 
 ---
 
@@ -51,12 +51,12 @@
 | Category | Target |
 |---|---|
 | Freshness | Outputs for trading day *T* published by **21:30 IST on T** (sensor-driven; see §9) |
-| Availability | Dashboard/API 99.5% monthly. The pipeline may run late, but it must never publish bad data |
+| Availability | Dashboard/API 99% monthly (single free host; no multi-node redundancy in v1). The pipeline may run late, but it must never publish bad data |
 | Correctness | **Zero look-ahead:** every output for date *T* uses only data available at the close of *T*. Enforced by tests |
 | Reproducibility | Every number is traceable to (data snapshot hash, feature-set version, model version, git commit) |
 | Latency | API p95 < 300 ms (all reads are precomputed) |
 | Recoverability | Any date or range can be recomputed idempotently. RPO 24 h, RTO 4 h |
-| Security | OIDC auth, least-privilege IAM, encryption at rest and in transit, secrets in Secrets Manager |
+| Security | OIDC auth (Keycloak), least-privilege service accounts, TLS everywhere, encrypted disk + backups, secrets encrypted with SOPS/age |
 | Auditability | Append-only forecast and risk tables. Nothing published is ever overwritten silently |
 
 ---
@@ -85,7 +85,7 @@ flowchart TB
         PUB["Publish asset<br/>load serving DB · invalidate cache"]
     end
 
-    subgraph LAKE["Data lake: S3 (Parquet, versioned)"]
+    subgraph LAKE["Data lake: Parquet on disk (versioned)"]
         BRZ["Bronze<br/>raw source files + sha256"]
         SLV["Silver<br/>normalised per-source tables"]
         GLD["Gold<br/>canonical prices · features · outputs"]
@@ -93,12 +93,12 @@ flowchart TB
 
     subgraph ML["ML platform"]
         MLF["MLflow<br/>tracking + model registry"]
-        ART["S3 model artifacts"]
+        ART["Model artifacts<br/>(disk volume)"]
     end
 
     subgraph SERVE["Serving"]
-        PG[("PostgreSQL (RDS)<br/>serving schema")]
-        RED[("Redis<br/>cache")]
+        PG[("PostgreSQL 16<br/>(Docker) serving schema")]
+        RED[("Valkey<br/>cache")]
         API["FastAPI service<br/>/v1 REST"]
         WEB["Next.js web app"]
         ALR["Alert service<br/>Email · Telegram · Slack"]
@@ -110,11 +110,11 @@ flowchart TB
 
     subgraph OBS["Observability"]
         OT["OpenTelemetry → Grafana<br/>Prometheus · Loki · Tempo"]
-        SEN["Sentry"]
+        SEN["GlitchTip"]
         EVD["Evidently drift reports"]
     end
 
-    USERS(["Users"]) --> CDN["CloudFront + WAF"] --> WEB --> API
+    USERS(["Users"]) --> CDN["Cloudflare (free)<br/>+ Caddy"] --> WEB --> API
     API --> RED --> PG
     NSE --> ING
     YF --> ING
@@ -142,60 +142,75 @@ flowchart TB
 | 1 | Sources | Raw market data and the calendar | NSE, Yahoo, Kaggle, NSE holiday list |
 | 2 | Ingestion | Fetch, retry, checksum, store immutable raw | Dagster assets, `httpx`, `tenacity` |
 | 3 | Quality & reconciliation | Schema and value checks, cross-source comparison, resolution, quarantine | Pandera, Dagster asset checks |
-| 4 | Lakehouse | Bronze → Silver → Gold, versioned | S3, Parquet, DuckDB, DVC (research snapshots) |
+| 4 | Lakehouse | Bronze → Silver → Gold, versioned | Parquet on disk, DuckDB, DVC (research snapshots) |
 | 5 | Features | Point-in-time feature computation | `core.features` (Polars/Pandas) |
 | 6 | Modelling | Regime, volatility, risk models + walk-forward evaluation | hmmlearn, statsmodels, arch, PyTorch, scikit-learn |
 | 7 | ML lifecycle | Tracking, registry, promotion gates | MLflow |
 | 8 | Inference & backtest | Nightly batch scoring, rolling backtests | Dagster assets |
-| 9 | Serving | Read-optimised DB, API, cache | PostgreSQL, FastAPI, Redis |
+| 9 | Serving | Read-optimised DB, API, cache | PostgreSQL, FastAPI, Valkey |
 | 10 | Experience | Dashboard, alerts | Next.js, alert service |
-| ✕ | Cross-cutting | Orchestration, observability, CI/CD, security, IaC | Dagster, Grafana, GitHub Actions, Terraform |
+| ✕ | Cross-cutting | Orchestration, observability, CI/CD, security, IaC | Dagster, Grafana, GitHub Actions, Docker Compose, Ansible |
 
 ---
 
 ## 3. Technology stack
 
-### 3.1 Stack by layer
+### 3.1 Stack by layer (all free / open source)
 
-| Layer | Choice | Version guidance | Alternatives considered → why not |
+| Layer | Choice | Licence | Alternatives considered → why not |
 |---|---|---|---|
-| Language (backend/ML) | Python | 3.12 | — |
-| Package/env mgmt | **uv** | latest | Poetry: slower; pip-tools: fewer features |
-| Lint / type / format | ruff, mypy (strict on `core`) | — | — |
-| Data frames | **Polars** for pipelines, Pandas where a library requires it | — | Pandas only: slower, more implicit index bugs |
-| Validation | **Pandera** (DataFrame schemas) + Pydantic v2 (API/config) | — | Great Expectations: heavier setup |
-| Orchestration | **Dagster** (OSS, on ECS) | 1.x | Airflow: heavy and task-centric; Prefect 3: good, but weaker asset/lineage model; cron: no retries or lineage |
-| Raw/lake storage | **S3** + Parquet (versioning on) | — | — |
-| Ad-hoc analytics | **DuckDB** | 1.x | Spark: massive overkill for MBs of data |
-| Serving DB | **PostgreSQL 16** (AWS RDS) | 16 | TimescaleDB: not on RDS and unnecessary at this size |
-| Cache | **Redis** (ElastiCache) | 7 | — |
-| Regime models | **hmmlearn** (GaussianHMM), **statsmodels** (MarkovRegression), scikit-learn (K-Means baseline) | — | — |
-| Volatility models | **arch** (GARCH/GJR/EGARCH, Student-t), custom HAR via statsmodels OLS | — | — |
-| Deep learning | **PyTorch** (+ Lightning optional), CPU training | 2.x | TensorFlow: no advantage here |
-| Stats tests | SciPy, statsmodels; in-house Kupiec/Christoffersen/DM/MCS module (~150 LOC, unit tested) | — | No mainstream library ships these tests |
-| Experiment tracking & registry | **MLflow** (server on ECS, artifacts on S3, backend on RDS) | 2.x | W&B: SaaS cost and data egress |
-| Data versioning (research) | **DVC** on S3 remote | — | lakeFS: overkill |
-| API | **FastAPI** + Uvicorn/Gunicorn, SQLAlchemy 2 + asyncpg | — | Django: heavier for an API-only service |
-| Frontend | **Next.js (App Router) + TypeScript**, Tailwind, **TradingView Lightweight Charts** (price + regime bands), **Apache ECharts** (other charts), TanStack Query | — | Streamlit: fine for research, not for a multi-user product |
-| Auth | **Amazon Cognito** (OIDC/JWT) | — | Keycloak: self-hosting burden; Auth0: cost |
-| Alerts | Amazon SES (email), Telegram Bot API, Slack webhooks | — | — |
-| Containers | Docker (multi-stage, distroless/slim) | — | — |
-| Compute | **AWS ECS Fargate** | — | EKS: K8s ops overhead not justified at this scale |
-| CDN/WAF | CloudFront + AWS WAF | — | — |
-| IaC | **Terraform** | 1.x | CDK: fine too; Terraform is more portable |
-| CI/CD | **GitHub Actions** → ECR → ECS (blue/green via CodeDeploy) | — | — |
-| Security scanning | Trivy (images), pip-audit, Dependabot, gitleaks | — | — |
-| Observability | OpenTelemetry SDK → **Grafana Cloud or self-hosted** (Prometheus, Loki, Tempo), **Sentry** (errors), **Evidently** (data/prediction drift) | — | CloudWatch only: weaker dashboards |
-| Testing | pytest, hypothesis (property tests), pytest-benchmark, Playwright (web e2e), Schemathesis (API contract) | — | — |
-| Docs | MkDocs Material + ADRs in `docs/adr/` | — | — |
+| Language (backend/ML) | Python 3.12 | PSF | — |
+| Package/env mgmt | **uv** | MIT/Apache | Poetry: slower |
+| Lint / type / format | ruff, mypy (strict on `core`) | MIT | — |
+| Data frames | **Polars** for pipelines, Pandas where a library requires it | MIT / BSD | — |
+| Validation | **Pandera** + Pydantic v2 | MIT | Great Expectations: heavier setup |
+| Orchestration | **Dagster OSS** (self-hosted webserver + daemon) | Apache 2.0 | Airflow: heavy; Prefect OSS: fine alternative; cron: no retries or lineage |
+| Lake storage | **Parquet files on a disk volume**, accessed through `fsspec` | — | MinIO: its community edition was cut back in 2025, so avoid. If object storage is wanted later: **Garage** or **SeaweedFS** (OSS, S3-compatible) or Cloudflare R2 free tier |
+| Ad-hoc analytics | **DuckDB** | MIT | Spark: massive overkill |
+| Serving DB | **PostgreSQL 16** in Docker | PostgreSQL | Supabase/Neon free tiers: OK for a demo, but they pause or cap storage |
+| Cache + rate limit | **Valkey** (Linux Foundation fork of Redis) | BSD-3 | Redis 7.4+ changed licence; Valkey is the clean OSS option |
+| Regime models | hmmlearn, statsmodels, scikit-learn | BSD | — |
+| Volatility models | **arch**, statsmodels (HAR) | NCSA / BSD | — |
+| Deep learning | **PyTorch**, CPU | BSD | — |
+| Stats tests | SciPy + in-house Kupiec/Christoffersen/DM/MCS module | BSD | — |
+| Experiment tracking & registry | **MLflow OSS** (Postgres backend, artifacts on disk volume) | Apache 2.0 | W&B: SaaS |
+| Data versioning (research) | **DVC** (local remote or Google Drive remote) | Apache 2.0 | — |
+| API | **FastAPI** + Uvicorn/Gunicorn, SQLAlchemy 2 + asyncpg | MIT | — |
+| Frontend | **Next.js + TypeScript**, Tailwind, **TradingView Lightweight Charts**, **Apache ECharts**, TanStack Query | MIT / Apache | Streamlit: research only |
+| Auth | **Keycloak** (OIDC/JWT, roles) | Apache 2.0 | Authentik: also good; Auth.js + GitHub OAuth: lighter, fewer admin features |
+| Alerts | **Telegram Bot API**, Discord/Slack webhooks, email via SMTP (e.g. Gmail app password) | free | — |
+| Reverse proxy + TLS | **Caddy** (automatic Let's Encrypt HTTPS) | Apache 2.0 | Traefik/Nginx: more config |
+| Edge / exposure | **Cloudflare free plan**: DNS, CDN, basic WAF, **Cloudflare Tunnel** (no public IP or open ports needed) | free tier | — |
+| Containers | **Docker + Docker Compose** | Apache 2.0 | k3s: only if you outgrow one host |
+| Host provisioning | **Ansible** playbook (users, Docker, firewall, fail2ban, backups) | GPL-3 | OpenTofu: optional for the Oracle VM |
+| CI/CD | **GitHub Actions** → **GHCR** (GitHub container registry) → deploy over SSH (`docker compose pull && up -d`) | free tier | — |
+| Secrets | **SOPS + age** (encrypted `.env` in git) + GitHub Actions secrets | MPL / BSD | Vault: overkill |
+| Backups | **restic** → second disk / Backblaze B2 or Cloudflare R2 free tier; nightly `pg_dump` | BSD | — |
+| Security scanning | Trivy, pip-audit, Dependabot, gitleaks | Apache / free | — |
+| Observability | OpenTelemetry → **Prometheus + Grafana + Loki + Tempo** (self-hosted) | Apache / AGPL | Grafana Cloud free tier: zero-ops alternative |
+| Error tracking | **GlitchTip** (uses the Sentry SDKs) | MIT | Sentry self-hosted: heavy; Sentry free plan: OK for small volume |
+| Uptime | **Uptime Kuma** | MIT | — |
+| Drift | **Evidently** OSS | Apache 2.0 | — |
+| Testing | pytest, hypothesis, Playwright, Schemathesis | MIT / Apache | — |
+| Docs | MkDocs Material + ADRs | MIT | — |
 
-### 3.2 Environments
+### 3.2 Hosting options (all ₹0)
+
+| Option | What | Pros | Cons |
+|---|---|---|---|
+| **A. Your own machine** | Whole stack in Docker Compose on your laptop / desktop / old PC, exposed with **Cloudflare Tunnel** | Truly free, no sign-ups beyond Cloudflare, home IP is less likely to be blocked by NSE | Only "up" while the machine is on |
+| **B. Oracle Cloud Always Free VM** (recommended for prod) | Ampere ARM VM (Always Free allowance is up to 4 OCPU / 24 GB RAM), same Compose stack, Caddy + Cloudflare | Always on, plenty of RAM for the whole stack | Sign-up needs card verification; free capacity is sometimes unavailable in a region; ARM → build `linux/arm64` images; NSE may block cloud IPs |
+| **C. Serverless free tiers** | Nightly pipeline as a **GitHub Actions cron job**, Postgres on **Neon/Supabase free**, web on **Vercel Hobby** or **Streamlit Community Cloud** | Zero servers to run | Many limits: private-repo Actions minutes (2,000/month on free plan), DB pausing, Vercel Hobby is non-commercial, NSE may block GitHub runner IPs, no Dagster UI |
+
+**Recommendation:** develop on **A**, deploy prod on **B**. Keep **C** as a fallback demo. Free-tier terms change; re-check limits before relying on them.
+
+### 3.3 Environments
 
 | Env | Purpose | Infra |
 |---|---|---|
-| `local` | Development | `docker compose`: Postgres, Redis, MinIO (S3), MLflow, Dagster webserver + daemon, API, web |
-| `staging` | Pre-prod, full nightly run on real data | AWS, smaller instance sizes, same Terraform modules |
-| `prod` | Live | AWS `ap-south-1`, Multi-AZ RDS |
+| `local` | Development | `docker compose` on your machine: Postgres, Valkey, MLflow, Dagster webserver + daemon, API, web, Keycloak |
+| `staging` | Pre-prod nightly run | Same Compose file with `COMPOSE_PROFILES=staging` on the prod host, separate DB + volumes (or skip until needed) |
+| `prod` | Live | Oracle Always Free VM (or your own machine) + Caddy + Cloudflare |
 
 ---
 
@@ -212,10 +227,10 @@ flowchart TB
 
 **Volume:** dropped. The index has no traded volume of its own.
 
-### 4.2 Medallion layout (S3)
+### 4.2 Medallion layout (lake on disk)
 
 ```
-s3://nifty-platform-{env}/
+{LAKE_ROOT}/        # e.g. /data/lake on a Docker volume; any fsspec URI (s3://, gs://) also works
   bronze/source={nse|yahoo|kaggle}/dataset={nifty50|tri|vix}/ingest_date=YYYY-MM-DD/{run_id}.{csv|json}   # immutable, + .sha256
   silver/source={...}/dataset={...}/year=YYYY/part.parquet        # typed, normalised, IST dates, one row per trade_date
   gold/canonical_prices/version={v}/year=YYYY/part.parquet         # reconciled
@@ -224,7 +239,7 @@ s3://nifty-platform-{env}/
   gold/reports/data_quality/date=YYYY-MM-DD/report.json
 ```
 
-Rules: bronze is write-once, and S3 Object Lock is optional. Silver and gold are rebuildable from bronze. Outputs are **append-only by `issue_date`**.
+Rules: bronze is write-once (files set read-only after write, backed up nightly with restic). Silver and gold are rebuildable from bronze. Outputs are **append-only by `issue_date`**.
 
 ### 4.3 Serving schema (PostgreSQL)
 
@@ -470,7 +485,7 @@ flowchart TD
     M2 --> M3
     M3 --> B1["REALISE & BACKTEST<br/>fill realised for matured forecasts<br/>update rolling Kupiec/Christoffersen/traffic light<br/>update scoreboard (QLIKE, DM)"]
     B1 --> D1["DRIFT & HEALTH<br/>feature drift · prediction drift · breach clustering"]
-    D1 --> P1["PUBLISH<br/>upsert out.* tables in Postgres (one transaction)<br/>invalidate Redis keys"]
+    D1 --> P1["PUBLISH<br/>upsert out.* tables in Postgres (one transaction)<br/>invalidate Valkey keys"]
     P1 --> AL{"Alert conditions?<br/>regime switch · VaR breach on T ·<br/>traffic light change · drift · provisional data"}
     AL -- Yes --> AL1["Alert service → Email / Telegram / Slack<br/>log app.alert_event"]
     AL -- No --> DONE
@@ -499,7 +514,7 @@ flowchart LR
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/healthz`, `/readyz` | Liveness / readiness (DB + Redis) |
+| GET | `/healthz`, `/readyz` | Liveness / readiness (DB + Valkey) |
 | GET | `/market/ohlc?dataset=nifty50&from&to` | Canonical OHLC + `recon_status` per day |
 | GET | `/regimes/current` | Latest filtered probabilities, vol regime, trend state, expected duration, `as_of` |
 | GET | `/regimes/history?from&to&view=filtered\|smoothed` | Regime series (smoothed view labelled "historical narrative") |
@@ -514,7 +529,7 @@ flowchart LR
 
 Every response includes `as_of`, `model_version`, `data_version` and `provisional: bool`.
 
-Caching: Redis with key `v1:{path}:{params}:{as_of}` and TTL until the next publish. The publish step invalidates by prefix. Rate limit: 60 req/min per user (token bucket in Redis).
+Caching: Valkey with key `v1:{path}:{params}:{as_of}` and TTL until the next publish. The publish step invalidates by prefix. Rate limit: 60 req/min per user (token bucket in Valkey).
 
 ### 10.2 Request sequence
 
@@ -522,11 +537,11 @@ Caching: Redis with key `v1:{path}:{params}:{as_of}` and TTL until the next publ
 sequenceDiagram
     autonumber
     participant U as User browser
-    participant CF as CloudFront + WAF
+    participant CF as Cloudflare + Caddy
     participant W as Next.js
-    participant C as Cognito
+    participant C as Keycloak
     participant A as FastAPI
-    participant R as Redis
+    participant R as Valkey
     participant P as PostgreSQL
     U->>CF: GET /dashboard
     CF->>W: forward
@@ -571,7 +586,7 @@ Every page has a permanent disclaimer footer: *"Analytics for information and ed
 | Regime change | Published vol regime differs from yesterday (after the stability filter) | Subscribers |
 | VaR breach | Realised loss on T > VaR_99 issued on T-1 | Subscribers |
 | Traffic light change | Rolling 250-day zone changes (green → amber, etc.) | Subscribers + team |
-| Pipeline failure / quarantine / SLA miss | Run failed, blocking check, not published by 21:30 | On-call (Slack + PagerDuty-style) |
+| Pipeline failure / quarantine / SLA miss | Run failed, blocking check, not published by 21:30 | Team (Telegram / Discord) |
 | Provisional data | Fallback path used | Team + UI badge |
 | Drift | Evidently drift score above threshold, or breach clustering | Team |
 
@@ -586,24 +601,26 @@ Delivery is idempotent: dedupe on (`alert_type`, `trade_date`, `user_id`, `chann
 | Pipeline | Dagster UI + OTel metrics | Run duration, asset freshness, check pass rate, SLA timestamp |
 | Service | Prometheus / Grafana, Tempo traces | API p50/p95/p99, error rate, cache hit ratio |
 | Logs | Loki (structured JSON, `run_id` / `trace_id`) | Ingestion HTTP codes, reconciliation decisions |
-| Errors | Sentry (API, web, pipeline) | Exceptions with release tag = git sha |
+| Errors | GlitchTip via Sentry SDKs (API, web, pipeline) | Exceptions with release tag = git sha |
 | Data drift | Evidently weekly + nightly lightweight checks | PSI / KS on features versus the training window |
 | Model health | Custom Grafana board from `out.*` | Rolling QLIKE, breach rate vs expected, traffic light, regime flicker rate |
+| Uptime | Uptime Kuma | External HTTP checks on web/API, Telegram notification on downtime |
 | Business | Grafana | Daily active users, alert deliveries |
 
-**SLOs:** publish-by-21:30 on ≥ 98% of trading days; API availability 99.5%; zero silent data corrections (every restatement alerts).
+**SLOs:** publish-by-21:30 on ≥ 98% of trading days; API availability 99%; zero silent data corrections (every restatement alerts).
 
 ---
 
 ## 14. Security and compliance
 
 **Security**
-- Cognito OIDC; roles `viewer`, `analyst`, `admin`; FastAPI dependency-based RBAC.
-- Private subnets for ECS tasks, RDS and Redis. Only CloudFront/ALB is public. WAF managed rules plus rate limiting.
-- Secrets in AWS Secrets Manager; IAM task roles with least privilege; no long-lived keys (GitHub OIDC → AWS).
-- Encryption: S3 SSE-KMS, RDS encryption, TLS 1.2+ everywhere.
-- Supply chain: pinned `uv.lock`, pip-audit, Trivy, Dependabot, gitleaks in CI; signed images (cosign) optional.
-- Backups: RDS automated backups (7–35 days) + monthly snapshot; S3 versioning; quarterly restore drill.
+- Keycloak OIDC; roles `viewer`, `analyst`, `admin`; FastAPI dependency-based RBAC.
+- Only Caddy (443) is reachable, ideally **only through Cloudflare Tunnel** (no open inbound ports). Postgres, Valkey, Dagster, MLflow, Grafana bind to the internal Docker network; admin UIs sit behind Keycloak or Cloudflare Access (free for small teams).
+- Host hardening via Ansible: SSH keys only, `ufw` default-deny, fail2ban, unattended security upgrades, non-root containers.
+- Secrets: SOPS + age encrypted `.env.prod.enc` in git; decryption key lives only on the host and in GitHub Actions secrets.
+- Encryption: TLS everywhere (Caddy + Cloudflare); encrypted restic backups; LUKS disk encryption where the host allows.
+- Supply chain: pinned `uv.lock`, pip-audit, Trivy, Dependabot, gitleaks in CI.
+- Backups: nightly `pg_dump` + restic snapshot of lake and MLflow volumes to an off-host target; monthly restore drill.
 
 **Compliance (verify with legal before any public or commercial launch)**
 - **Market data licensing:** displaying or redistributing NSE index data in a commercial product generally requires a data licence from NSE (NSE Indices / NSE Data & Analytics). Yahoo data is for personal use only per yfinance's README, so **do not serve it to end users in a commercial deployment**; keep it as an internal validation signal.
@@ -614,45 +631,54 @@ Delivery is idempotent: dedupe on (`alert_type`, `trade_date`, `user_id`, `chann
 
 ## 15. Deployment architecture and CI/CD
 
-### 15.1 AWS deployment (prod, `ap-south-1`)
+### 15.1 Deployment (single free host)
 
 ```mermaid
 flowchart TB
-    U(["Users"]) --> CF["CloudFront + WAF"]
-    CF --> ALB["Application Load Balancer"]
-    subgraph VPC["VPC (ap-south-1, 2 AZs)"]
-        subgraph PUB["Public subnets"]
-            ALB
-            NAT["NAT Gateway"]
-        end
-        subgraph PRIV["Private subnets: ECS Fargate"]
-            WEBS["web (Next.js) ×2"]
-            APIS["api (FastAPI) ×2, autoscale"]
-            DGW["dagster-webserver"]
-            DGD["dagster-daemon"]
-            DGR["dagster run workers<br/>(ECS run launcher, per-run tasks)"]
-            MLS["mlflow server"]
+    U(["Users"]) --> CFL["Cloudflare free plan<br/>DNS · CDN · basic WAF"]
+    CFL -->|"Cloudflare Tunnel<br/>(no open inbound ports)"| CFD
+    subgraph HOST["Host: Oracle Always Free VM or your own machine · Docker Compose"]
+        CFD["cloudflared"] --> CAD["Caddy<br/>reverse proxy + TLS"]
+        subgraph APPNET["app network"]
+            WEBS["web (Next.js)"]
+            APIS["api (FastAPI)"]
+            KC["Keycloak"]
             ALS["alert worker"]
         end
-        subgraph DATA["Private subnets: data"]
-            RDS[("RDS PostgreSQL Multi-AZ<br/>serving + dagster + mlflow DBs")]
-            EC[("ElastiCache Redis")]
+        subgraph PIPE["pipeline network"]
+            DGW["dagster-webserver"]
+            DGD["dagster-daemon<br/>(schedules + sensors)"]
+            DGR["dagster run workers<br/>(Docker run launcher)"]
+            MLS["mlflow server"]
         end
+        subgraph DATA["data (internal only)"]
+            PGD[("PostgreSQL 16<br/>app + dagster + mlflow + keycloak DBs")]
+            VK[("Valkey")]
+            VOL[("Volumes<br/>lake Parquet · MLflow artifacts")]
+        end
+        subgraph OBSN["observability"]
+            GRF["Grafana · Prometheus · Loki · Tempo"]
+            GT["GlitchTip"]
+            UK["Uptime Kuma"]
+        end
+        CAD --> WEBS
+        CAD --> APIS
+        CAD -->|"Keycloak / CF Access only"| DGW
+        CAD -->|"Keycloak / CF Access only"| MLS
+        CAD -->|"Keycloak / CF Access only"| GRF
+        CAD --> KC
+        APIS --> VK
+        APIS --> PGD
+        DGR --> PGD
+        DGR --> VOL
+        MLS --> VOL
+        MLS --> PGD
     end
-    ALB --> WEBS
-    ALB --> APIS
-    ALB -->|"VPN / SSO only"| DGW
-    ALB -->|"VPN / SSO only"| MLS
-    APIS --> EC
-    APIS --> RDS
-    DGR --> RDS
-    DGR --> S3[("S3 lake + MLflow artifacts")]
-    MLS --> S3
-    DGR --> NAT --> EXT["NSE / Yahoo"]
-    ALS --> SES["SES / Telegram / Slack"]
-    COG["Cognito"] -.-> WEBS
-    COG -.-> APIS
-    SM["Secrets Manager"] -.-> PRIV
+    DGR --> EXT["NSE / Yahoo"]
+    ALS --> NOTIF["Telegram · Discord · SMTP email"]
+    RST["restic nightly"] -.-> OFF[("Off-host backup<br/>B2 / R2 free tier or 2nd disk")]
+    VOL -.-> RST
+    PGD -.-> RST
 ```
 
 ### 15.2 CI/CD pipeline
@@ -661,15 +687,15 @@ flowchart TB
 flowchart LR
     PR["Pull request"] --> L["ruff · mypy · gitleaks"]
     L --> UT["Unit + property tests<br/>(look-ahead tests, stats tests)"]
-    UT --> IT["Integration tests<br/>docker compose: PG, Redis, MinIO, Dagster"]
+    UT --> IT["Integration tests<br/>docker compose: PG, Valkey, Dagster"]
     IT --> GOLDEN["Golden-dataset regression<br/>(frozen data slice → expected outputs)"]
     GOLDEN --> SEC["pip-audit · Trivy"]
     SEC --> REV["Code review + merge to main"]
-    REV --> BUILD["Build images · tag git sha · push ECR"]
-    BUILD --> TF["terraform plan/apply (staging)"]
-    TF --> STG["Deploy staging · smoke tests · Playwright e2e"]
-    STG --> APPROVE{"Manual approval"}
-    APPROVE --> PROD["Blue/green deploy prod (CodeDeploy)<br/>auto-rollback on alarm"]
+    REV --> BUILD["Build multi-arch images (amd64 + arm64)<br/>tag git sha · push GHCR"]
+    BUILD --> APPROVE{"Manual approval<br/>(GitHub environment)"}
+    APPROVE --> DEPLOY["SSH to host:<br/>docker compose pull && up -d"]
+    DEPLOY --> SMOKE["Smoke tests · health checks"]
+    SMOKE -- fail --> RB["Roll back to previous image tag"]
 ```
 
 ---
@@ -685,7 +711,8 @@ flowchart LR
 | Model fit fails or doesn't converge | Exception / convergence flag | Keep yesterday's parameters for that model, flag in UI | Investigate; adjust starting values |
 | HMM label flip | Label-stability check | Block promotion | Re-align mapping |
 | Bad champion promoted | Live breach rate / QLIKE alarm | Auto-rollback to previous champion version | Post-mortem |
-| DB outage | Readiness probe | Multi-AZ failover | Restore from snapshot if needed |
+| DB / container crash | Readiness probe, Uptime Kuma | Docker `restart: unless-stopped` | Restore from last `pg_dump` / restic snapshot |
+| Host down (VM reclaimed, power cut) | Uptime Kuma (external) | — | Re-provision with Ansible on any machine, restore backups (RTO ≈ 2–4 h) |
 | Holiday table missing a new holiday | "Missing trading day" alert on a real holiday | Hold, no bad publish | Update `ref.trading_calendar` |
 | yfinance breaks (library) | Import / runtime errors | Validation step degraded to "unvalidated" | Pin or upgrade version |
 
@@ -716,8 +743,9 @@ nifty-regime-platform/
 │   └── alerts/                     # alert worker
 ├── research/                       # notebooks (import packages/core; read gold via DuckDB)
 ├── infra/
-│   ├── terraform/  modules/{vpc,ecs,rds,s3,cognito,cloudfront}  envs/{staging,prod}
-│   └── docker/     compose.yaml  Dockerfile.*
+│   ├── ansible/    playbooks/{host,backup,deploy}.yml  inventory/
+│   ├── compose/    compose.yaml  compose.prod.yaml  Caddyfile  .env.prod.enc (SOPS)
+│   └── docker/     Dockerfile.*
 ├── tests/  unit/  property/  integration/  golden/  e2e/
 ├── docs/   adr/  runbooks/  system-design.md
 ├── .github/workflows/
@@ -750,8 +778,8 @@ Principle: **`packages/core` is pure and deterministic** (DataFrame in, DataFram
 | **P0 Foundation** | Repo, CI, compose stack, trading calendar, NSE + Yahoo ingestion, reconciliation, gold canonical 1999→today | DQ report for full history; first-date question settled | 2 weeks |
 | **P1 Research core** | Features, HMM / MS / K-Means, vol models, VaR methods, walk-forward + all tests, notebooks | Model scoreboard + backtest report; 2008/2020 case studies out-of-sample | 3–4 weeks |
 | **P2 Productionise pipeline** | Dagster assets, sensors, MLflow registry, promotion gates, nightly inference, publish to Postgres | 10 consecutive trading days published by SLA on staging | 2 weeks |
-| **P3 Product** | FastAPI, Next.js dashboard, Cognito auth, alerts | E2E tests green; UAT sign-off | 3 weeks |
-| **P4 Harden & launch** | Terraform prod, observability, runbooks, security review, load test, restore drill | SLOs met for 4 weeks; legal check on data licensing | 2 weeks |
+| **P3 Product** | FastAPI, Next.js dashboard, Keycloak auth, alerts | E2E tests green; UAT sign-off | 3 weeks |
+| **P4 Harden & launch** | Provision free host with Ansible, Cloudflare Tunnel, observability, runbooks, security review, load test, restore drill | SLOs met for 4 weeks; legal check on data licensing | 2 weeks |
 | v2 (later) | Intraday RV (needs a licensed intraday feed), sector indices, Bank Nifty, stress scenarios | — | — |
 
 Total ≈ **12–13 weeks** for 1–2 engineers. P1 is the academic deliverable and stands on its own.
@@ -768,9 +796,9 @@ Total ≈ **12–13 weeks** for 1–2 engineers. P1 is the academic deliverable 
 | 4 | Dagster vs Prefect (industry news: Prefect announced intent to acquire Dagster Labs, July 2026; deal status unverified) | Re-check before committing; the asset design ports to either |
 | 5 | Exact Acerbi-Szekely thresholds | Verify against the 2014 paper during P1 |
 | 6 | Number of regimes (BIC may pick 2) | Accept data-driven K; UI supports 2–4 |
-| 7 | Cloud cost ceiling | Size Fargate/RDS after the P2 staging run; the data volume is trivial, so cost is mostly fixed infra |
+| 7 | Free-tier dependence (Oracle capacity, NSE blocking cloud IPs) | Keep option A (own machine + Cloudflare Tunnel) as a working fallback; everything is plain Docker Compose, so moving hosts takes hours, not weeks |
 
 ---
 
 ### Viewing the diagrams
-The flowcharts use **Mermaid**. They render on GitHub/GitLab, in Notion, and in VS Code with the *Markdown Preview Mermaid Support* extension.
+The flowcharts use **Mermaid**. They render on GitHub/GitLab, in Notion, on mermaid.ai / mermaid.live (paste a block to edit it), and in VS Code with the *Markdown Preview Mermaid Support* extension.
