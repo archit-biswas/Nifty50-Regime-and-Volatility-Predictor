@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from nifty_core import lake, quality
+from nifty_core import lake, quality, sessions
 from nifty_core.config import settings
 from nifty_core.reconcile import reconcile
 from nifty_core.schemas import silver_ohlc, silver_tri
@@ -127,7 +127,15 @@ def build_gold(ingest_files: dict | None = None) -> dict:
     canon["has_full_ohlc"] = quality.has_full_ohlc(canon)
     blocking = set(q_nse.loc[q_nse["severity"] == "blocking", "trade_date"])
     canon.loc[canon["trade_date"].isin(blocking), "recon_status"] = "QUARANTINE"
+    # Documented manual resolutions (audit trail lives in data/manual_resolutions.csv)
+    res_path = settings.project_root / "data" / "manual_resolutions.csv"
+    if res_path.exists():
+        manual = pd.read_csv(res_path, parse_dates=["trade_date"])
+        hit = canon["trade_date"].isin(manual["trade_date"])
+        canon.loc[hit, "recon_status"] = canon.loc[hit, "trade_date"].map(
+            manual.set_index("trade_date")["resolution"])
     canon = canon.merge(tri, on="trade_date", how="left")
+    canon["session_type"] = sessions.classify(canon)
     canon["log_return"] = np.log(canon["close"]).diff()
 
     data_version = lake.sha256_bytes(canon.to_csv(index=False).encode())[:12]
@@ -156,6 +164,7 @@ def build_gold(ingest_files: dict | None = None) -> dict:
             "yahoo_india_vix": _span(yf_vix),
         },
         "reconciliation": res.summary,
+        "session_types": canon["session_type"].value_counts().to_dict(),
         "quality_issue_counts": (issues.groupby(["source", "rule", "severity"]).size()
                                  .rename("n").reset_index().to_dict("records")) if len(issues) else [],
         "blocking_issues": issues[issues["severity"] == "blocking"]
@@ -245,7 +254,11 @@ def _write_report(r: dict) -> None:
             lines.append(f"| {b['trade_date']} | {b['field']} | {b.get('value_niftyindices')} | "
                          f"{b.get('value_yahoo')} | {b['rel_diff']:.4%} |")
         lines.append("")
-    lines += ["## Data-quality checks", "", "| Source | Rule | Severity | Count |", "|---|---|---|---|"]
+    lines += ["## Session types", "",
+              ("Special sessions (weekend / Muhurat / short) are kept but flagged; the modelling "
+              "dataset uses regular sessions only."), ""]
+    lines += [f"- {k}: {v:,}" for k, v in r["session_types"].items()]
+    lines += ["", "## Data-quality checks", "", "| Source | Rule | Severity | Count |", "|---|---|---|---|"]
     for q in r["quality_issue_counts"]:
         lines.append(f"| {q['source']} | {q['rule']} | {q['severity']} | {q['n']} |")
     if r["blocking_issues"]:

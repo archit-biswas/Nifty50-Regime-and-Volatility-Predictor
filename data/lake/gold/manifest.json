@@ -1,7 +1,7 @@
 {
-  "built_at": "2026-12-06T12:40:32+00:00",
-  "git_sha": "55cb0f3",
-  "data_version": "e76c7d292786",
+  "built_at": "2026-12-15T16:29:26+00:00",
+  "git_sha": "1e3b58e",
+  "data_version": "2015e427fcec",
   "coverage": {
     "niftyindices_ohlc": {
       "rows": 7733,

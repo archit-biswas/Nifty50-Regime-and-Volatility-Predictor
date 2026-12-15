@@ -41,6 +41,27 @@ Outputs (local, not committed: `data/` is gitignored):
 Code lives in [`packages/core/nifty_core/`](packages/core/nifty_core/): `sources/` (adapters),
 `lake.py`, `schemas.py` (Pandera), `quality.py`, `reconcile.py`, `pipeline.py`, `cli.py`.
 
+## Analytics flow (P1): regimes → volatility → risk → backtests
+
+```bash
+uv sync --extra dl        # adds PyTorch (CPU) for the LSTM
+uv run nifty data all     # dataset (see above)
+uv run nifty run          # full flow incl. LSTM  (use --no-lstm for a faster run)
+uv run uvicorn apps.api.main:app --reload          # REST API  → http://127.0.0.1:8000/docs
+uv run streamlit run apps/dashboard/app.py          # dashboard → http://localhost:8501
+```
+
+| Step | Module | What it does |
+|---|---|---|
+| Features | `features.py` | Point-in-time features on regular sessions only (special sessions dropped): returns, realised variance (overnight gap² + Garman-Klass), HAR components, rolling vol, EWMA, drawdown, trend, VIX |
+| Regimes | `models/regime.py` | Gaussian HMM (K by BIC), **filtered** probabilities walk-forward (no look-ahead), smoothed view for history only, stability filter, rule-based trend state, K-Means baseline |
+| Volatility | `models/vol.py` | EWMA, GARCH(1,1)-t, GJR-GARCH-t, EGARCH-t, log-HAR, HAR-X (regime), LSTM; horizons 1/5/21 days; expanding-window walk-forward |
+| Evaluation | `evaluation/metrics.py` | QLIKE, MSE, MAE, direction accuracy, Diebold-Mariano vs GARCH |
+| Risk | `risk/var.py` | 1-day VaR 95/99/97.5 and ES 97.5: historical, normal, Student-t, filtered HS, regime mixture |
+| Backtests | `risk/backtest.py` | Kupiec, Christoffersen (independence + CC), Basel traffic light, Acerbi-Szekely Z2, per-regime hit rates |
+| Report | `report.py` | [`reports/results/results.md`](reports/results/results.md) + charts |
+| Serving | `apps/api`, `apps/dashboard` | FastAPI (read-only, precomputed) and Streamlit dashboard |
+
 ## Planned stack (summary)
 
 100% free / open source: Dagster · Parquet + DuckDB · PostgreSQL · Pandera · hmmlearn / statsmodels / arch / PyTorch · MLflow · FastAPI + Valkey · Next.js · Keycloak · Docker Compose + Caddy + Cloudflare Tunnel · Ansible · GitHub Actions + GHCR · Grafana / GlitchTip / Uptime Kuma / Evidently. Hosted on your own machine or an Oracle Cloud Always Free VM.

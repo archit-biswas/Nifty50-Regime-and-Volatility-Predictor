@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import os
+
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 from datetime import date, datetime
 
 import typer
@@ -43,6 +48,14 @@ def build() -> None:
 def run_all(refresh: bool = typer.Option(False)) -> None:
     files = ingest(source="all", start=None, end=None, refresh=refresh)
     pipeline.build_gold(files)
+
+
+@app.command()
+def run(lstm: bool = typer.Option(True, help="Include the LSTM model (slower)")) -> None:
+    """Features -> regimes -> volatility -> risk -> backtests -> results report."""
+    from nifty_core import flow
+
+    flow.run(with_lstm=lstm)
 
 
 if __name__ == "__main__":

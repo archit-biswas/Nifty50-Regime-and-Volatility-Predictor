@@ -11,7 +11,21 @@ dependencies = [
     "pandera>=0.20",
     "yfinance>=0.2.50",
     "typer>=0.12",
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "statsmodels>=0.14",
+    "scikit-learn>=1.5",
+    "hmmlearn>=0.3",
+    "arch>=7.0",
+    "matplotlib>=3.9",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "streamlit>=1.40",
+    "plotly>=5.24",
 ]
+
+[project.optional-dependencies]
+dl = ["torch>=2.4"]
 
 [project.scripts]
 nifty = "nifty_core.cli:app"
@@ -35,3 +49,11 @@ target-version = "py312"
 
 [tool.ruff.lint.isort]
 known-first-party = ["nifty_core"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
